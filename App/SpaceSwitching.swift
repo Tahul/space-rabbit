@@ -11,7 +11,7 @@
  * The synthetic gesture technique works because macOS's Dock process
  * handles high-velocity DockSwipe events by switching spaces immediately
  * without playing the slide animation. We exploit this by posting
- * a Began+Ended gesture pair with extreme velocity values.
+ * a Began+Changed+Ended gesture with extreme velocity values.
  */
 
 import AppKit
@@ -26,15 +26,9 @@ import Foundation
 /// This is an undocumented constant from the private SkyLight framework.
 private let kSLSSpaceTypeAll: Int32 = 7
 
-/// Absolute swipe progress value that tells the Dock the swipe is
-/// fully committed (i.e. the user has dragged all the way through).
-/// Positive = right, negative = left.
-private let kInstantSwitchProgress: Double = 2.0
-
-/// Absolute swipe velocity that exceeds the Dock's threshold for
-/// triggering an instant (non-animated) space switch.
-/// Positive = right, negative = left.
-private let kInstantSwitchVelocity: Double = 400.0
+// The pre-27 recipe values (`kInstantSwitchProgress`, `kInstantSwitchVelocity`,
+// `kInstantSwitchTravel`) live in SpaceSwitchGesturePlan.swift, next to the
+// rules that decide which phases carry them.
 
 /// Smallest progress value that survives the signed 16.16 IOHID payload
 /// used by vertical DockSwipe gestures.
@@ -751,15 +745,20 @@ func switchToSpace(_ targetSpace: CGSSpaceID) -> SpaceSwitchResult {
             onCursorDisplay = false
         }
 
+        // Where a multi-space jump stands just before its last gesture.
+        let penultimateSpace = spaceIDs[targetIdx - direction]
+
         if onCursorDisplay {
-            switchNSpaces(direction: direction, steps: steps)
+            switchNSpaces(direction: direction, steps: steps,
+                          penultimateSpace: penultimateSpace)
             return .switched
         }
 
         // Target lives on another display (or the cursor couldn't be
         // resolved): try the cursor-warp trick; when it declines, report
         // that so the caller can fall back to macOS's native switch.
-        return switchOnOtherDisplay(display, direction: direction, steps: steps)
+        return switchOnOtherDisplay(display, direction: direction, steps: steps,
+                                    penultimateSpace: penultimateSpace)
             ? .switched : .declined
     }
 
@@ -794,9 +793,11 @@ private let kCursorWarpRestoreDelay: TimeInterval = 0.15
 ///     display hosting the target space.
 ///   - direction: `-1` for left, `+1` for right.
 ///   - steps: How many spaces to traverse.
+///   - penultimateSpace: The space reached just before the destination.
 /// - Returns: `true` if gestures were posted via the warp trick.
 private func switchOnOtherDisplay(_ display: [String: Any],
-                                  direction: Int, steps: Int) -> Bool {
+                                  direction: Int, steps: Int,
+                                  penultimateSpace: CGSSpaceID) -> Bool {
     guard gSwitchSpeed >= 1.0,
           let du = display["Display Identifier"] as? String,
           let targetDisplay = displayID(forIdentifier: du),
@@ -807,13 +808,17 @@ private func switchOnOtherDisplay(_ display: [String: Any],
     let warpPoint = CGPoint(x: bounds.midX, y: bounds.midY)
     CGWarpMouseCursorPosition(warpPoint)
 
-    switchNSpaces(direction: direction, steps: steps)
-
-    DispatchQueue.main.asyncAfter(deadline: .now() + kCursorWarpRestoreDelay) {
-        guard let now = CGEvent(source: nil)?.location,
-              abs(now.x - warpPoint.x) <= 2, abs(now.y - warpPoint.y) <= 2
-        else { return }
-        CGWarpMouseCursorPosition(originalPos)
+    // The restore delay runs from the last gesture, which a multi-space jump
+    // posts a little after the others: the cursor has to stay parked until
+    // the Dock has sampled it for that one too.
+    switchNSpaces(direction: direction, steps: steps,
+                  penultimateSpace: penultimateSpace) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + kCursorWarpRestoreDelay) {
+            guard let now = CGEvent(source: nil)?.location,
+                  abs(now.x - warpPoint.x) <= 2, abs(now.y - warpPoint.y) <= 2
+            else { return }
+            CGWarpMouseCursorPosition(originalPos)
+        }
     }
 
     return true
@@ -1862,11 +1867,14 @@ private func postAugmentedSwitchGesture(isRight: Bool, velocity: Double) -> Bool
 // slide animation. We exploit this by posting synthetic CGEvents
 // directly into the session event tap.
 //
-// Each space switch requires a Began+Ended gesture pair:
-//   1. Began  — tells the Dock a swipe started (velocity/progress = 0)
-//   2. Ended  — tells the Dock the swipe finished (extreme velocity triggers instant switch)
+// Each pre-27 space switch is a Began+Changed+Ended gesture:
+//   1. Began   — tells the Dock a swipe started (velocity/progress = 0)
+//   2. Changed — one space of travel, so the Dock composites the destination
+//                (instant switches only — see `legacySwitchPhases`)
+//   3. Ended   — tells the Dock the swipe finished (extreme velocity triggers instant switch)
 
-/// Posts a single gesture event pair (one "gesture" + one "dock control" event).
+/// Posts a single gesture event pair (one "gesture" + one "dock control" event)
+/// for one phase of a pre-27 space switch.
 ///
 /// Each gesture consists of two CGEvents posted back-to-back:
 ///   - A generic gesture event (`kCGSEventGesture`) that acts as an envelope
@@ -1876,9 +1884,10 @@ private func postAugmentedSwitchGesture(isRight: Bool, velocity: Double) -> Bool
 ///
 /// - Parameters:
 ///   - flagDirection: `0` for left, `1` for right.
-///   - phase: `kCGSGesturePhaseBegan` (1) or `kCGSGesturePhaseEnded` (4).
-///   - progress: How far the swipe has gone (only matters for Ended phase).
-///   - velocity: How fast the swipe is moving (only matters for Ended phase).
+///   - phase: `kCGSGesturePhaseBegan` (1), `kCGSGesturePhaseChanged` (2) or
+///     `kCGSGesturePhaseEnded` (4).
+///   - progress: How far the swipe has gone (Changed and Ended phases).
+///   - velocity: How fast the swipe is moving (Ended phase only).
 /// - Returns: `true` if the events were created and posted successfully.
 private func postGesturePair(flagDirection: Int64, phase: Int64,
                              progress: Double, velocity: Double) -> Bool {
@@ -1902,10 +1911,14 @@ private func postGesturePair(flagDirection: Int64, phase: Int64,
     // discarding the event as a no-op (it checks for zero and ignores it)
     dockEvent.setDoubleValueField(kCGEventGestureZoomDeltaX, value: Double(Float.leastNonzeroMagnitude))
 
-    // Velocity and progress only matter when the gesture ends —
-    // that's when the Dock decides whether to animate or snap instantly
+    // Began carries no motion. Changed carries travel only, which is what
+    // makes the Dock composite the destination. Ended adds the velocity the
+    // Dock reads to decide whether to animate or snap instantly.
+    let carriesProgress = phase != kCGSGesturePhaseBegan
+    if carriesProgress {
+        dockEvent.setDoubleValueField(kCGEventGestureSwipeProgress, value: progress)
+    }
     if phase == kCGSGesturePhaseEnded {
-        dockEvent.setDoubleValueField(kCGEventGestureSwipeProgress,  value: progress)
         dockEvent.setDoubleValueField(kCGEventGestureSwipeVelocityX, value: velocity)
         dockEvent.setDoubleValueField(kCGEventGestureSwipeVelocityY, value: 0)
     }
@@ -1921,11 +1934,14 @@ private func postGesturePair(flagDirection: Int64, phase: Int64,
     return true
 }
 
-/// Posts a complete Began+Ended gesture pair that triggers an instant space switch.
+/// Posts a complete gesture that switches one space in the given direction.
 ///
 /// The "Began" event tells the Dock a swipe started (with zero velocity).
-/// The "Ended" event tells it the swipe finished with extreme velocity,
-/// which makes the Dock switch spaces instantly without animation.
+/// On an instant switch a "Changed" event then carries one space of travel,
+/// so the Dock composites the destination before the commit (see
+/// `kInstantSwitchTravel`). The "Ended" event tells it the swipe finished
+/// with extreme velocity, which makes the Dock switch spaces instantly
+/// without animation.
 ///
 /// On macOS 27 and later, routes to the augmented Began+Changed+Ended
 /// sequence instead — the Dock there rejects bare synthetic gestures
@@ -1934,13 +1950,23 @@ private func postGesturePair(flagDirection: Int64, phase: Int64,
 /// - Parameters:
 ///   - direction: `-1` for left, `+1` for right.
 ///   - velocity: Magnitude of the Ended-phase velocity.
-/// - Returns: `true` if both gesture phases were posted successfully.
+///   - allowTimedStream: `false` to keep the fully-committed recipe on
+///     macOS 27+ (multi-space jumps).
+///   - isLastStep: `false` for every gesture of a multi-space jump but the
+///     one that lands on the destination. Pre-27 only.
+/// - Returns: `true` if every gesture phase was posted successfully.
 func postSwitchGesture(direction: Int,
                        velocity: Double = currentSwitchVelocity(),
-                       allowTimedStream: Bool = true) -> Bool {
+                       allowTimedStream: Bool = true,
+                       isLastStep: Bool = true) -> Bool {
     guard (direction == -1 || direction == 1),
           !isNativeSwitchSpeed(),
           velocity > 0 else { return false }
+
+    // Any new switch supersedes a multi-space jump still waiting to post its
+    // last gesture: finishing the old jump after this one would move the user
+    // somewhere they no longer asked to go.
+    dropHeldFinalStep()
 
     let isRight              = direction > 0
 
@@ -1963,49 +1989,159 @@ func postSwitchGesture(direction: Int,
     }
 
     let flagDirection: Int64 = isRight ? 1 : 0
-    let progress             = isRight ? kInstantSwitchProgress : -kInstantSwitchProgress
-    let signedVelocity       = isRight ? velocity : -velocity
+    let phases = legacySwitchPhases(isRight: isRight, velocity: velocity,
+                                    isLastStep: isLastStep)
 
-    // Phase 1: Begin the swipe (zero velocity/progress — just a start signal)
-    let beganOK = postGesturePair(
-        flagDirection: flagDirection,
-        phase: kCGSGesturePhaseBegan,
-        progress: 0,
-        velocity: 0
-    )
-
-    // Phase 2: End the swipe with extreme values (triggers instant switch)
-    let endedOK = postGesturePair(
-        flagDirection: flagDirection,
-        phase: kCGSGesturePhaseEnded,
-        progress: progress,
-        velocity: signedVelocity
-    )
-
-    return beganOK && endedOK
+    // Every phase is attempted even after a failure: an Ended that follows a
+    // lost Began is harmless, while a Began left without its Ended would
+    // leave the Dock's gesture state half-open.
+    var allPosted = true
+    for phase in phases {
+        let posted: Bool
+        switch phase {
+        case .began:
+            posted = postGesturePair(flagDirection: flagDirection,
+                                     phase: kCGSGesturePhaseBegan,
+                                     progress: 0, velocity: 0)
+        case .changed(let progress):
+            posted = postGesturePair(flagDirection: flagDirection,
+                                     phase: kCGSGesturePhaseChanged,
+                                     progress: progress, velocity: 0)
+        case .ended(let progress, let signedVelocity):
+            posted = postGesturePair(flagDirection: flagDirection,
+                                     phase: kCGSGesturePhaseEnded,
+                                     progress: progress, velocity: signedVelocity)
+        }
+        allPosted = allPosted && posted
+    }
+    return allPosted
 }
 
-/// Posts N consecutive space-switch gestures in the given direction.
+// MARK: - Multi-Space Jumps
+
+/// Poll cadence while the last gesture of a jump is held. Landings arrive
+/// 10-36 ms after posting, so this adds a few milliseconds at most.
+private let kFinalStepPollInterval: TimeInterval = 0.004
+
+/// The held last gesture of one multi-space jump. Main thread only; identity
+/// invalidates the polls of a jump that a newer switch superseded.
+private final class HeldFinalStep {
+    let watch: FinalStepLandingWatch
+    let direction: Int
+    let velocity: Double
+    /// Runs once the jump is over, whether its last gesture was posted or
+    /// dropped.
+    let onFinished: () -> Void
+
+    init(watch: FinalStepLandingWatch, direction: Int, velocity: Double,
+         onFinished: @escaping () -> Void) {
+        self.watch = watch
+        self.direction = direction
+        self.velocity = velocity
+        self.onFinished = onFinished
+    }
+}
+
+private var gHeldFinalStep: HeldFinalStep?
+
+/// Posts the space-switch gestures of a jump of `steps` spaces.
 ///
-/// Used by auto-follow when the target space is more than one step away.
-/// Velocity is scaled by `steps` so the Dock snaps straight to the target
-/// rather than animating between intermediate spaces on long jumps.
-/// Stops early if any gesture fails (e.g. CGEvent allocation failure).
+/// Used by auto-follow and the Desktop-N / cycle shortcuts, whose target can
+/// be more than one step away. Velocity is scaled by `steps` so the Dock snaps
+/// straight to the target rather than animating between intermediate spaces
+/// on long jumps.
+///
+/// An instant pre-27 jump of several spaces posts all but its last gesture
+/// back to back, then holds the last one until the Dock has landed on
+/// `penultimateSpace` (see `finalStepWaitsForLanding`). Every other jump is
+/// posted back to back in full, as it always was.
 ///
 /// - Parameters:
 ///   - direction: `-1` for left, `+1` for right.
 ///   - steps: How many spaces to traverse.
-private func switchNSpaces(direction: Int, steps: Int) {
+///   - penultimateSpace: The space reached just before the destination.
+///   - onFinished: Runs once nothing more will be posted for this jump —
+///     synchronously unless the last gesture is held.
+private func switchNSpaces(direction: Int, steps: Int,
+                           penultimateSpace: CGSSpaceID,
+                           onFinished: @escaping () -> Void = {}) {
     let velocity = currentSwitchVelocity() * Double(steps)
     // A multi-step jump posts one gesture per step. The timed stream is a
     // single animation at a time — a second start cancels the first — so
     // multi-step jumps keep the fully-committed recipe and traverse instantly,
     // exactly as they did before the animated band was rerouted.
     let timed = steps == 1
-    for i in 0..<steps
-    where !postSwitchGesture(direction: direction, velocity: velocity,
-                             allowTimedStream: timed) {
-        fputs("Space Rabbit: gesture failed at step \(i + 1)/\(steps)\n", stderr)
-        break
+    let holdsFinalStep = finalStepWaitsForLanding(
+        steps: steps,
+        isInstant: velocity >= kInstantSwitchVelocity,
+        augmented: requiresEventAugmentation()
+    )
+    let immediateSteps = holdsFinalStep ? steps - 1 : steps
+
+    for step in 0..<immediateSteps {
+        let posted = postSwitchGesture(direction: direction, velocity: velocity,
+                                       allowTimedStream: timed,
+                                       isLastStep: step == steps - 1)
+        guard posted else {
+            fputs("Space Rabbit: gesture failed at step \(step + 1)/\(steps)\n", stderr)
+            onFinished()
+            return
+        }
     }
+
+    guard holdsFinalStep else {
+        onFinished()
+        return
+    }
+
+    let heldStep = HeldFinalStep(
+        watch: FinalStepLandingWatch(penultimateSpace: penultimateSpace,
+                                     startedAt: ProcessInfo.processInfo.systemUptime),
+        direction: direction,
+        velocity: velocity,
+        onFinished: onFinished
+    )
+    gHeldFinalStep = heldStep
+    scheduleHeldFinalStepPoll(heldStep)
+}
+
+/// Checks back on a held last gesture after one poll interval.
+///
+/// Polling from the main queue rather than sleeping is not a nicety: the
+/// earlier gestures of the jump travel through Space Rabbit's own gesture taps
+/// on their way to the Dock, and those are serviced by the main run loop. A
+/// blocked main thread would hold back the very landing it is waiting for.
+private func scheduleHeldFinalStepPoll(_ heldStep: HeldFinalStep) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + kFinalStepPollInterval) {
+        postHeldFinalStepIfDue(heldStep)
+    }
+}
+
+/// Posts the held last gesture once the Dock has landed on the space before
+/// the destination, or the wait has run out.
+private func postHeldFinalStepIfDue(_ heldStep: HeldFinalStep) {
+    guard gHeldFinalStep === heldStep else { return }
+
+    let isDue = heldStep.watch.isDue(now: ProcessInfo.processInfo.systemUptime,
+                                     currentSpaces: getAllCurrentSpaces())
+    guard isDue else {
+        scheduleHeldFinalStepPoll(heldStep)
+        return
+    }
+
+    gHeldFinalStep = nil
+    let posted = postSwitchGesture(direction: heldStep.direction,
+                                   velocity: heldStep.velocity,
+                                   allowTimedStream: false)
+    if !posted {
+        fputs("Space Rabbit: last gesture of a multi-space jump failed\n", stderr)
+    }
+    heldStep.onFinished()
+}
+
+/// Abandons the held last gesture of a multi-space jump, if there is one.
+private func dropHeldFinalStep() {
+    guard let heldStep = gHeldFinalStep else { return }
+    gHeldFinalStep = nil
+    heldStep.onFinished()
 }
