@@ -1,0 +1,177 @@
+/*
+ * Localizable.strings (Japanese, Japan)
+ *
+ * Mirrors en.lproj/Localizable.strings key for key — `make build` fails on any
+ * divergence. Read the English file's header before editing; it documents the
+ * format-specifier rules.
+ *
+ * Use Apple's Japanese terminology for macOS features: 操作スペース,
+ * システム設定, アクセシビリティ, and ログイン項目. Product names stay unchanged.
+ * Japanese punctuation is fullwidth.
+ */
+
+/* Product name. Do not translate; transliterate only where the script requires it. */
+"app.name" = "Space Rabbit";
+
+
+/* --- Shared button titles and labels ------------------------------------ */
+
+"common.ok" = "OK";
+"common.cancel" = "キャンセル";
+"common.later" = "あとで";
+"common.tryAgain" = "再試行";
+
+/* %@ is a version number, e.g. "1.4.0" */
+"common.version" = "バージョン%@";
+
+
+/* --- Menu bar dropdown -------------------------------------------------- */
+
+/* Feature toggles. The trailing glyphs are the macOS shortcut they replace
+   (Control + left/right arrow, and Command + Tab) — keep them as-is. */
+"menu.instantSpaceSwitch" = "操作スペースの即時切り替え ⌃↔";
+"menu.instantAppSwitch" = "アプリケーションの即時切り替え ⌘⇥";
+
+/* Feature 3 toggle: replaces the animated trackpad swipe (3 or 4 fingers).
+   No trailing glyph — the gesture it replaces has no keyboard shortcut. */
+"menu.instantTrackpadSwipe" = "スワイプでの即時切り替え";
+"menu.instantMissionControl" = "Mission Controlの即時切り替え";
+
+/* Small grey section headings */
+"menu.section.configure" = "設定：";
+"menu.section.statistics" = "統計：";
+
+"menu.preferences" = "設定…";
+"menu.quit" = "Space Rabbitを終了";
+
+/* Warning banner shown when the app is not registered as a login item */
+"menu.banner.notAutoLaunching" = "自動起動が無効です";
+"menu.banner.clickToFix" = "クリックして設定";
+
+/* Call to action on the update banner (its heading is update.available.title) */
+"menu.banner.clickToInstall" = "クリックしてインストール";
+
+/* Statistics row. %1$@ is a switch count with its unit ("1,204 switches",
+   from stats.switches), %2$@ a duration ("20 min", system-formatted). */
+"menu.stats.line" = "%1$@  ·  %2$@節約";
+
+
+/* --- Settings window ---------------------------------------------------- */
+
+"settings.window.title" = "Space Rabbitの設定";
+
+/* Sidebar rows, also used as the heading of the pane they select */
+"settings.pane.autoStart" = "自動起動";
+"settings.pane.features" = "機能";
+"settings.pane.advanced" = "詳細";
+"settings.pane.updates" = "アップデート";
+"settings.pane.about" = "アプリについて";
+
+
+/* --- Settings · Auto-Start ---------------------------------------------- */
+
+"settings.autoStart.launchAtLogin" = "ログイン時に自動的に起動";
+
+/* Orange banner. The quoted part must match settings.autoStart.launchAtLogin. */
+"settings.autoStart.warning" = "Space Rabbitはログイン時に起動するように設定されていません。自動的に起動するには、下の「ログイン時に自動的に起動」をオンにしてください。";
+
+"settings.autoStart.approvalNeeded" = "承認が必要です。「システム設定」でログイン項目を確認してください。";
+
+/* %@ is a system error message, itself localized by macOS */
+"settings.autoStart.error" = "ログイン項目を更新できませんでした：%@";
+
+/* Quit row. The only way to quit when the menu bar icon is hidden.
+   settings.autoStart.quit is the row label, quitNow the button title. */
+"settings.autoStart.quit" = "Space Rabbitを完全に終了";
+"settings.autoStart.quitNow" = "今すぐ終了";
+
+
+/* --- Settings · Features ------------------------------------------------ */
+
+"settings.features.instantSpaceSwitch" = "操作スペースの即時切り替え";
+"settings.features.instantAppSwitch" = "アプリケーションの即時切り替え";
+"settings.features.instantTrackpadSwipe" = "スワイプでの即時切り替え";
+"settings.features.instantMissionControl" = "Mission Controlの即時切り替え";
+"settings.features.cycleSpaces" = "操作スペースの順次切り替えショートカット";
+"settings.features.cycleSpaces.normalWarning" = "速度が「標準」のときは使用できません";
+"settings.features.shortcut.recording" = "ショートカットを入力…";
+"settings.features.shortcut.none" = "なし";
+"settings.features.transitionSpeed" = "切り替え速度";
+
+/* Transition-speed slider ticks, slowest to fastest. "Normal" is macOS's own
+   animation (Space Rabbit stands down); "Instant" is the no-animation end. */
+"settings.features.speed.normal" = "標準";
+"settings.features.speed.fast" = "速い";
+"settings.features.speed.faster" = "より速い";
+"settings.features.speed.fastest" = "最速";
+"settings.features.speed.instant" = "即時";
+
+
+/* --- Settings · Advanced ------------------------------------------------ */
+
+"settings.advanced.instantDockHide" = "Dockを即座に隠す";
+"settings.advanced.dockSubtitle" = "macOS全体に適用される設定を変更します。";
+"settings.advanced.resetToDefault" = "システムのデフォルトに戻す";
+
+"settings.advanced.showMenuBarIcon" = "メニューバーにアイコンを表示";
+
+/* Subtitle under the menu bar icon toggle: what turning it off will do, and
+   once it is off, how to reach the settings window again. */
+"settings.advanced.menuBarSubtitle.visible" = "Space Rabbitのアイコンを非表示にします。";
+"settings.advanced.menuBarSubtitle.hidden" = "Space Rabbitをもう一度起動すると、設定が開きます。";
+
+/* Auto-follow ignore list: hotkeys whose popup activation must not
+   pull the user to another space. The recorder doubles as the add button. */
+"settings.advanced.autoFollowIgnored" = "追従しないポップアップのショートカット";
+"settings.advanced.autoFollowIgnored.subtitle" = "これらのショートカットで開くポップアップには自動的に追従しません。";
+"settings.advanced.autoFollowIgnored.record" = "ショートカットを入力…";
+"settings.advanced.autoFollowIgnored.remove" = "削除";
+
+/* Alert shown after changing the Dock setting (with common.later) */
+"settings.advanced.dockRestart.title" = "Dockを再起動して変更を適用しますか？";
+"settings.advanced.dockRestart.message" = "この設定を反映するにはDockの再起動が必要です。Dockが一時的に消えてから再表示されます。";
+"settings.advanced.dockRestart.confirm" = "Dockを再起動";
+
+
+/* --- Settings · Updates ------------------------------------------------- */
+
+"settings.updates.checkForUpdates" = "アップデートを確認";
+"settings.updates.checkNow" = "今すぐ確認…";
+
+/* %@ is a version number, e.g. "1.4.0" */
+"settings.updates.installedVersion" = "現在、バージョン%@がインストールされています。";
+
+"settings.updates.notice" = "Space Rabbitは自動ではアップデートされないため、手動でインストールする必要があります。新しいアップデートが利用可能になると通知します。";
+
+
+/* --- Settings · About --------------------------------------------------- */
+
+/* Author names are proper nouns — leave them untranslated */
+"about.copyright" = "© 2026 Yaël Guilloux & Valerian Saliou";
+
+
+/* --- Update check and install ------------------------------------------- */
+
+/* Heading of both the menu bar banner and the manual-check alert */
+"update.available.title" = "アップデートがあります";
+"update.available.message" = "Space Rabbitの新しいバージョンが利用可能です。今すぐダウンロードしてインストールしますか？";
+"update.install" = "ダウンロードしてインストール";
+
+"update.upToDate.title" = "最新のバージョンです";
+"update.upToDate.message" = "Space Rabbitはすでに最新のバージョンです。";
+
+"update.checkFailed.title" = "アップデートを確認できませんでした";
+"update.checkFailed.message" = "インターネット接続を確認して、もう一度お試しください。";
+
+/* Download/install progress window */
+"update.window.title" = "Space Rabbitのアップデート";
+"update.preparing" = "ダウンロードを準備中…";
+"update.downloading" = "ダウンロード中…";
+"update.installing" = "インストール中…";
+
+"update.installed.title" = "アップデートをインストールしました";
+"update.installed.message" = "新しいバージョンを使用するには、Space Rabbitを再起動してください。";
+"update.restartNow" = "今すぐ再起動";
+
+"update.failed.title" = "アップデートに失敗しました";
+"update.failed.message" = "アップデートのダウンロード中またはインストール中にエラーが発生しました。";
