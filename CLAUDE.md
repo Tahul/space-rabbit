@@ -23,7 +23,7 @@ The app runs as an `LSUIElement` (no Dock icon, no app menu), living entirely in
 
 ## How it works
 
-The core trick: macOS's Dock processes high-velocity `DockSwipe` gesture events and switches spaces immediately without animation when the velocity is high enough. Space Rabbit posts synthetic `CGEvent` pairs (Began + Ended) with extreme velocity/progress values directly into the session event tap, bypassing the normal animated space switch.
+The core trick: macOS's Dock processes high-velocity `DockSwipe` gesture events and switches spaces immediately without animation when the velocity is high enough. Space Rabbit posts synthetic `CGEvent` pairs (Began + Changed + Ended) with extreme velocity/progress values directly into the session event tap, bypassing the normal animated space switch.
 
 Technique borrowed from [InstantSpaceSwitcher](https://github.com/jurplel/InstantSpaceSwitcher).
 
@@ -53,8 +53,9 @@ Exact initialization order — getting this wrong causes subtle bugs:
 A `CGEvent` tap at `.cgSessionEventTap` / `.headInsertEventTap` listens for `keyDown` events. When the user's configured modifier+arrow shortcut is detected:
 
 1. The original key event is **swallowed** (callback returns `nil`).
-2. `postSwitchGesture(direction:)` posts a Began+Ended gesture pair using the
-   global transition velocity.
+2. `postSwitchGesture(direction:)` posts a Began+Changed+Ended gesture using the
+   global transition velocity (Began+Ended at the animated ticks — see
+   "Synthetic gesture event anatomy").
 3. The Dock handles the gesture at the selected speed (with no animation at
    the Instant tick).
 
@@ -597,7 +598,7 @@ Key: `"id64"` is cast to `UInt64` via `(space["id64"] as? NSNumber)?.uint64Value
 
 ### Synthetic gesture event anatomy
 
-Each space switch requires posting **two gesture pairs** (Began + Ended). Each pair consists of two `CGEvent` objects posted back-to-back:
+Each pre-27 instant space switch requires posting **three gesture pairs** (Began + Changed + Ended); the animated ticks post two (Began + Ended). Each pair consists of two `CGEvent` objects posted back-to-back:
 
 **Event 1 — Generic gesture envelope:**
 - `kCGSEventTypeField` (field 55) = `kCGSEventGesture` (29)
@@ -605,17 +606,55 @@ Each space switch requires posting **two gesture pairs** (Began + Ended). Each p
 **Event 2 — Dock control payload:**
 - `kCGSEventTypeField` (55) = `kCGSEventDockControl` (30)
 - `kCGEventGestureHIDType` (110) = `kIOHIDEventTypeDockSwipe` (23)
-- `kCGEventGesturePhase` (132) = Began (1) or Ended (4)
+- `kCGEventGesturePhase` (132) = Began (1), Changed (2) or Ended (4)
 - `kCGEventScrollGestureFlagBits` (135) = 0 (left) or 1 (right)
 - `kCGEventGestureSwipeMotion` (123) = 1
 - `kCGEventGestureScrollY` (119) = 0.0
 - `kCGEventGestureZoomDeltaX` (139) = `Float.leastNonzeroMagnitude` (non-zero epsilon so the Dock doesn't discard it)
+- *(Changed phase only:)*
+  - `kCGEventGestureSwipeProgress` (124) = ±1.0 (`kInstantSwitchTravel`)
 - *(Ended phase only:)*
   - `kCGEventGestureSwipeProgress` (124) = ±2.0 (`kInstantSwitchProgress`)
   - `kCGEventGestureSwipeVelocityX` (129) = ±400.0 (`kInstantSwitchVelocity`)
   - `kCGEventGestureSwipeVelocityY` (130) = 0.0
 
 Post order: dock event first, then gesture envelope. Both go to `.cgSessionEventTap`.
+
+Which phases a gesture carries is decided by `legacySwitchPhases` (`SpaceSwitchGesturePlan.swift`, pure and covered by `make test`).
+
+**Why the Changed pair exists (issue #84; the idea of carrying travel on Changed comes from PR #78).** A gesture that goes straight from Began to Ended commits with no travel, and a window that belongs both to the destination space and to an always-shown system space is left out of the picture: it stays in the window list (`kCGWindowIsOnscreen`, alpha 1) and is still the topmost window at its position — which is why the area **stops taking clicks** — but it is not drawn. Picture-in-Picture is that window: PIPAgent keeps it in an unmanaged space named `PIP` that is always shown, which is how it floats over every space — and **dragging it adds it to the managed space it is dropped on**. From then on it vanished whenever an instant switch landed on that space, and came back on leaving it. A PiP that was never dragged is unaffected (member of `PIP` only: 0 of 8 landings).
+
+The click half was checked directly, with a probe window placed under the PiP's rectangle and extending beside it: after a Began+Ended switch the display shows the probe where the PiP should be, a real click there never reaches the probe, and a click on the part of the probe beside the rectangle does. The state persists until a switch that carries travel lands on the space again.
+
+Measured on macOS 26.7.3, Safari PiP dragged onto a full-screen space (the PiP's space was a full-screen one in every run; a regular desktop was not measured), comparing what the display shows at the PiP's rectangle with the PiP's own content after each landing on that space:
+
+| Recipe | PiP not drawn |
+|---|---|
+| Began + Ended (the old recipe) | 12 of 12 |
+| Began + Changed ±1.0 + Ended | 0 of 16 |
+| Began + Changed ±0.5 or ±0.1 + Ended | 0 of 4 each |
+| Began + Changed **±2.0** + Ended | the Dock rubber-bands back to the starting space, 8 of 8 — the travel must stay one space, not the commit magnitude |
+
+The switch is still instant: the window server reports the new space 30–55 ms after posting with either recipe.
+
+End to end, driving the built app on the same setup (Ctrl+Arrow, auto-follow over one to three spaces, simulated trackpad swipes): v2.6.1 left the PiP undrawn on 47 of 47 landings on its space, this recipe on 0 of 42, with the same switch latencies (auto-follow: 19–126 ms before, 23–115 ms after).
+
+What is established here is the behaviour, not the Dock's internals. The Dock binary does have a dedicated path for these windows (`currentFadedUnmanagedFloaters` / `floating-unmanaged`: their system alpha goes to 0 while a transition runs and back to 1 when it ends), which is the likely place a zero-travel gesture short-circuits — likely, not proven. The system alpha cannot be read back or set from outside the Dock (`SLSSetWindowListSystemAlpha` returns success and does nothing), so the fix has to be the gesture.
+
+Two places must **not** carry the Changed pair, and `legacySwitchPhases` leaves it out of both:
+
+- **The animated ticks.** With ±1.0 already travelled, Ended has nothing left to animate — measured, the Fast tick (velocity 50) became an instant jump (new space after ~35 ms instead of ~570 ms). Those ticks do not need it either: the Dock's own animation supplies the travel (0 of 8 undrawn landings at velocities 50 and 70, 0 of 6 on two- and three-space jumps at those ticks).
+- **Every gesture of a multi-space jump but the last** — see below.
+
+**Multi-space jumps hold their last gesture.** A jump of N spaces (auto-follow, Desktop N, the cycle shortcut's wrap-around) is N gestures. Posted back to back, the later ones reach the Dock while it is still finishing the earlier ones, and travel arriving then is unreliable: landing on the PiP's space from two spaces away, it stayed undrawn in 1 of 2 landings with travel on the last gesture only, and with travel on every gesture the slide animation came back as well (~0.4 s on screen). `switchNSpaces` therefore posts the first N−1 gestures back to back without travel, exactly as before, and holds the last one — the only one that carries travel — until `CGSCopyManagedDisplaySpaces` reports the penultimate space (`FinalStepLandingWatch`; observed 10–20 ms after posting from a bare harness and 18–36 ms inside the app, polled every `kFinalStepPollInterval`, posted regardless after `FinalStepLandingWatch.kTimeout`). Measured: 0 of 16 undrawn landings over jumps of two and three spaces, no animation, no wrong landing.
+
+Three properties of that hold worth keeping:
+
+- **It polls from the main queue instead of sleeping.** The earlier gestures travel through Space Rabbit's own gesture taps on their way to the Dock, and those are serviced by the main run loop: a blocked main thread would hold back the very landing it is waiting for.
+- **Any newer switch drops it** (`dropHeldFinalStep()` at the top of `postSwitchGesture`). Completing the old jump after a newer request would move the user somewhere they no longer asked to go.
+- **The cross-display cursor restore runs from it.** `switchOnOtherDisplay` starts `kCursorWarpRestoreDelay` from the jump's `onFinished`, not from the call, so the cursor stays parked until the Dock has sampled it for the last gesture too.
+
+All of this is the pre-27 path only. The macOS 27 recipe was not measured for this defect and has its own constraint pulling the other way (full travel on Changed flickers there), so it keeps near-zero travel and back-to-back jumps.
 
 ### macOS 27+ gesture augmentation
 
@@ -723,8 +762,11 @@ Persistence strategy: `flushSwitchCount()` writes to disk only if `gSwitchCount 
 | Constant | File | Value | Purpose |
 |---|---|---|---|
 | `kSLSSpaceTypeAll` | SpaceSwitching | `7` (Int32) | Bitmask for "all space types" in SLS calls |
-| `kInstantSwitchProgress` | SpaceSwitching | `2.0` | Fully-committed swipe progress |
-| `kInstantSwitchVelocity` | SpaceSwitching | `400.0` | Velocity above Dock's instant threshold |
+| `kInstantSwitchProgress` | SpaceSwitchGesturePlan | `2.0` | Fully-committed swipe progress, carried by Ended |
+| `kInstantSwitchVelocity` | SpaceSwitchGesturePlan | `400.0` | Velocity above Dock's instant threshold |
+| `kInstantSwitchTravel` | SpaceSwitchGesturePlan | `1.0` | Progress carried by the Changed pair of a pre-27 instant switch: one space of travel, so the Dock composites the destination (issue #84). Never the commit magnitude — ±2.0 makes the Dock bounce back |
+| `FinalStepLandingWatch.kTimeout` | SpaceSwitchGesturePlan | `0.25` (TimeInterval) | How long the last gesture of a multi-space jump waits for the landing on the penultimate space before being posted anyway |
+| `kFinalStepPollInterval` | SpaceSwitching | `0.004` (TimeInterval) | Poll cadence of that wait |
 | `kMissionControlEpsilon` | SpaceSwitching | `1/65536` | Smallest signed 16.16 value used for vertical entry Began/Ended |
 | `kInstantTravelMagnitude` | SpaceSwitching | `0.0001` | Progress on every phase of an Instant macOS 27 horizontal gesture (desktop and in-overview carousel): near zero to avoid an intermediate frame, above the 16.16 payload's smallest step to keep the direction |
 | `kAugmentedInstantVelocity` | SpaceSwitching | `9999.0` | Hardened instant velocity for macOS 27+ horizontal gestures and Instant Mission Control transitions (horizontal sign is preference- and build-dependent — see `requiresInvertedAugmentedSigns()`) |
@@ -1092,7 +1134,7 @@ Everything goes through the `Makefile`. No Xcode project.
 | Target | What it does |
 |---|---|
 | `make build` | Compiles `App/*.swift` → `spacerabbit` binary, then verifies the min-macOS target and the localization tables (see "Localization") |
-| `make test` | Builds and runs the pure-logic tests in `Tests/` (the Mission Control Space guard); they never touch the desktop |
+| `make test` | Builds and runs the pure-logic tests in `Tests/` (the Mission Control Space guard, the space-switch gesture plan); they never touch the desktop |
 | `make assets` | Regenerates both build-time assets: `Tools/Icon/AppIcon.icns` (from `Tools/Icon/CreateIcon.swift`) and `Tools/Dmg/Background.tiff` (from `Tools/Dmg/CreateBackground.swift`) |
 | `make app` | `build` + assembles `Space Rabbit.app` bundle + code-signs |
 | `make app-dev` | `app` + kills any running instance + relaunches — **use this during development** |
@@ -1186,6 +1228,9 @@ App/
   State.swift           — global runtime state, UserDefaults keys, persistence
   Shortcuts.swift       — reads macOS space-switch keyboard shortcuts
   SpaceSwitching.swift  — space queries, synthetic gesture posting, navigation
+  SpaceSwitchGesturePlan.swift — pure decision logic for the pre-27 gesture:
+                          which phases it carries, and when the last gesture
+                          of a multi-space jump goes out
   EventTap.swift        — CGEvent tap callback (Feature 1: instant switch,
                           plus the configurable cycle shortcut)
   ShortcutRecorder.swift — Preferences control that records the cycle shortcut
@@ -1206,6 +1251,7 @@ App/
                         — same three files, same keys (enforced by the build)
 Tests/
   MissionControlSpaceGuard/main.swift — `make test` checks for the guard logic
+  SpaceSwitchGesturePlan/main.swift — `make test` checks for the gesture plan
 Tools/                  — build-time asset generators (not compiled into the app)
   Localization/
     Validate.swift      — cross-language key check run by `make build`

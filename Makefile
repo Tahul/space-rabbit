@@ -57,14 +57,20 @@ VERSION   ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
 build: $(BIN) verify-macos-min verify-localizations
 
 # Pure logic tests; they never touch the desktop.
-.PHONY: test test-mc-guard
-test: test-mc-guard
+.PHONY: test test-mc-guard test-switch-plan
+test: test-mc-guard test-switch-plan
 
 test-mc-guard:
 	@mkdir -p .build/tests
 	$(SWIFTC) $(SWIFTFLAGS) -o .build/tests/mc-space-guard \
 		App/MissionControlSpaceGuardPlan.swift Tests/MissionControlSpaceGuard/main.swift
 	@.build/tests/mc-space-guard
+
+test-switch-plan:
+	@mkdir -p .build/tests
+	$(SWIFTC) $(SWIFTFLAGS) -o .build/tests/switch-gesture-plan \
+		App/SpaceSwitchGesturePlan.swift Tests/SpaceSwitchGesturePlan/main.swift
+	@.build/tests/switch-gesture-plan
 
 $(BIN): $(SRCS) Makefile
 	$(SWIFTC) $(SWIFTFLAGS) -target $(SWIFT_TARGET) -o $@ $(SRCS) $(LDFLAGS)
