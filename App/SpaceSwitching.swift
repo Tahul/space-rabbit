@@ -606,6 +606,39 @@ private func visibleWindowSpaces(for pid: pid_t) -> (normal: WindowGroup, anchor
     return (normal, anchored)
 }
 
+// MARK: - Minimised Window Detection
+
+private func copyAXWindows(pid: pid_t) -> [AXUIElement]? {
+    let app = AXUIElementCreateApplication(pid)
+    
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success
+    else { return nil }
+    
+    return value as? [AXUIElement]
+}
+
+private func isWindowMinimised(windowID: CGWindowID, in axWindows: [AXUIElement]) -> Bool? {
+    // attempt to bind axUIElementGetWindow symbol
+    guard let getWindow = axUIElementGetWindow else { return nil }
+    
+    for window in axWindows { // find our window...
+        // match AXWindow to its CGWindowID
+        var wid: CGWindowID = 0
+        guard getWindow(window, &wid) == .success, wid == windowID else { continue }
+        
+        // dont switch if minimised
+        var minimisedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimisedRef) == .success,
+              let minimised = minimisedRef as? NSNumber
+        else { return nil }
+
+        return minimised.boolValue
+    }
+    
+    return nil
+}
+
 // MARK: - Process Space Lookup
 
 /// Finds the space that should be switched to when activating the given process.
@@ -662,34 +695,15 @@ func findSpaceForPid(_ pid: pid_t) -> CGSSpaceID {
         for (index, sid) in group.offscreenSpaces.enumerated() where currentSpaces.contains(sid) {
             // pull targets AXWindows attributes if needed
             if !didLoadAX {
-                let app = AXUIElementCreateApplication(pid)
-                
-                var value: CFTypeRef?
-                if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success {
-                    axWindows = value as? [AXUIElement]
-                } else {
-                    axWindows = nil
-                }
+                axWindows = copyAXWindows(pid: pid)
                 didLoadAX = true
             }
+            
             guard let axWindows else { return 0 }
 
-            if let getWindow = axUIElementGetWindow { // attempt to bind axUIElementGetWindow symbol
-                let windowID = group.offscreenWindowIDs[index]
-                for window in axWindows { // find our window...
-                    // match AXWindow to its CGWindowID
-                    var wid: CGWindowID = 0
-                    guard getWindow(window, &wid) == .success, wid == windowID else { continue }
-                    
-                    // dont switch if minimised
-                    var minimisedRef: CFTypeRef?
-                    if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimisedRef) == .success,
-                       let minimised = minimisedRef as? NSNumber,
-                       minimised.boolValue { return 0 }
-                    
-                    break
-                }
-            }
+            let minimised = isWindowMinimised(windowID: group.offscreenWindowIDs[index], in: axWindows) ?? false
+            
+            if minimised { return 0 }
         }
 
         return front
