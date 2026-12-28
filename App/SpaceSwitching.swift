@@ -606,7 +606,7 @@ private func visibleWindowSpaces(for pid: pid_t) -> (normal: WindowGroup, anchor
     return (normal, anchored)
 }
 
-// MARK: - Minimised Window Detection
+// MARK: - Minimized Window Detection
 
 private func copyAXWindows(pid: pid_t) -> [AXUIElement]? {
     let app = AXUIElementCreateApplication(pid)
@@ -618,7 +618,7 @@ private func copyAXWindows(pid: pid_t) -> [AXUIElement]? {
     return value as? [AXUIElement]
 }
 
-private func isWindowMinimised(windowID: CGWindowID, in axWindows: [AXUIElement]) -> Bool? {
+private func isWindowMinimized(windowID: CGWindowID, in axWindows: [AXUIElement]) -> Bool? {
     // attempt to bind axUIElementGetWindow symbol
     guard let getWindow = axUIElementGetWindow else { return nil }
     
@@ -627,13 +627,13 @@ private func isWindowMinimised(windowID: CGWindowID, in axWindows: [AXUIElement]
         var wid: CGWindowID = 0
         guard getWindow(window, &wid) == .success, wid == windowID else { continue }
         
-        // dont switch if minimised
-        var minimisedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimisedRef) == .success,
-              let minimised = minimisedRef as? NSNumber
+        // dont switch if minimized
+        var minimizedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedRef) == .success,
+              let minimized = minimizedRef as? NSNumber
         else { return nil }
 
-        return minimised.boolValue
+        return minimized.boolValue
     }
     
     return nil
@@ -681,13 +681,13 @@ func findSpaceForPid(_ pid: pid_t) -> CGSSpaceID {
         if group.hasAllSpacesWindow { return 0 }
 
         
-        // we need to determine if a window is simply minimised (don't switch), or hidden (do switch)
+        // we need to determine if a window is simply minimized (don't switch), or hidden (do switch)
         guard let front = group.offscreenSpaces.first else { return nil } // grab target
         
         if currentSpaces.contains(front) { return 0 }
         
         // frontmost offscreen window is not on this space, but there is a window on this space.
-        // check if its minimised before deciding whether to switch
+        // check if its minimized before deciding whether to switch
         var didLoadAX = false
         var axWindows: [AXUIElement]? = []
         
@@ -701,9 +701,9 @@ func findSpaceForPid(_ pid: pid_t) -> CGSSpaceID {
             
             guard let axWindows else { return 0 }
 
-            let minimised = isWindowMinimised(windowID: group.offscreenWindowIDs[index], in: axWindows) ?? false
+            let minimized = isWindowMinimized(windowID: group.offscreenWindowIDs[index], in: axWindows) ?? false
             
-            if minimised { return 0 }
+            if minimized { return 0 }
         }
 
         return front
