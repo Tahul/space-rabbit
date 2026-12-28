@@ -15,6 +15,7 @@
  */
 
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import CoreFoundation
 import Foundation
@@ -646,17 +647,52 @@ func findSpaceForPid(_ pid: pid_t) -> CGSSpaceID {
         // navigates for it, so neither do we (issue #10).
         if group.hasAllSpacesWindow { return 0 }
 
-        // A non-onscreen window whose space is currently visible is
-        // minimized or hidden: native activation doesn't navigate anywhere
-        // for those, so neither do we.
-        //
-        // Known limitation: a minimized window whose home space is NOT
-        // visible is indistinguishable from a regular window on another
-        // space (see visibleWindowSpaces), so it may still be chased.
-        for sid in group.offscreenSpaces where currentSpaces.contains(sid) {
-            return 0
+        
+        // we need to determine if a window is simply minimised (don't switch), or hidden (do switch)
+        guard let front = group.offscreenSpaces.first else { return nil } // grab target
+        
+        if currentSpaces.contains(front) { return 0 }
+        
+        // frontmost offscreen window is not on this space, but there is a window on this space.
+        // check if its minimised before deciding whether to switch
+        var didLoadAX = false
+        var axWindows: [AXUIElement]? = []
+        
+        // index lines upwith group.offscreenWindowIDs
+        for (index, sid) in group.offscreenSpaces.enumerated() where currentSpaces.contains(sid) {
+            // pull targets AXWindows attributes if needed
+            if !didLoadAX {
+                let app = AXUIElementCreateApplication(pid)
+                
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success {
+                    axWindows = value as? [AXUIElement]
+                } else {
+                    axWindows = nil
+                }
+                didLoadAX = true
+            }
+            guard let axWindows else { return 0 }
+
+            if let getWindow = axUIElementGetWindow { // attempt to bind axUIElementGetWindow symbol
+                let windowID = group.offscreenWindowIDs[index]
+                for window in axWindows { // find our window...
+                    // match AXWindow to its CGWindowID
+                    var wid: CGWindowID = 0
+                    guard getWindow(window, &wid) == .success, wid == windowID else { continue }
+                    
+                    // dont switch if minimised
+                    var minimisedRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimisedRef) == .success,
+                       let minimised = minimisedRef as? NSNumber,
+                       minimised.boolValue { return 0 }
+                    
+                    break
+                }
+            }
         }
-        return group.offscreenSpaces.first
+
+        return front
     }
 
     if let target = destination(for: normal) { return target }
