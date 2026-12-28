@@ -522,6 +522,8 @@ private struct WindowGroup {
 
     /// Spaces of the group's non-onscreen windows, in front-to-back order.
     var offscreenSpaces: [CGSSpaceID] = []
+
+    var offscreenWindowIDs: [CGWindowID] = [] 
 }
 
 /// Maps the given process's windows to their spaces, split into two groups:
@@ -591,8 +593,13 @@ private func visibleWindowSpaces(for pid: pid_t) -> (normal: WindowGroup, anchor
 
         guard let spaceID = spaces.first?.uint64Value, spaceID != 0 else { continue }
 
-        if isNormal { normal.offscreenSpaces.append(spaceID)   }
-        else        { anchored.offscreenSpaces.append(spaceID) }
+        if isNormal {
+            normal.offscreenSpaces.append(spaceID)
+            normal.offscreenWindowIDs.append(windowID)
+        } else {
+            anchored.offscreenSpaces.append(spaceID)
+            anchored.offscreenWindowIDs.append(windowID)
+        }
     }
 
     return (normal, anchored)
