@@ -18,6 +18,7 @@
  *   - CGSInternal headers (community-maintained)
  */
 
+import ApplicationServices
 import CoreGraphics
 import Darwin
 
@@ -196,6 +197,10 @@ typealias FnCopySpaces       = @convention(c) (CGSConnectionID, Int32) -> Unmana
 /// Returns an OS-managed space name such as `mission-control` or `show-front`.
 typealias FnSpaceCopyName    = @convention(c) (CGSConnectionID, CGSSpaceID) -> Unmanaged<CFString>?
 
+/// `_AXUIElementGetWindow(element, &windowID) -> AXError`
+/// Maps an Accessibility window element to its CGWindowID.
+typealias FnAXGetWindow      = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+
 // MARK: - Runtime Symbol Resolution
 //
 // We load private symbols from the WindowServer framework using dlsym
@@ -234,6 +239,9 @@ let slsCopySpaces:           FnCopySpaces?         = loadSymbol("SLSCopySpaces")
 
 /// Returns the internal name of an OS-managed space.
 let slsSpaceCopyName:        FnSpaceCopyName?      = loadSymbol("SLSSpaceCopyName")
+
+/// Maps an Accessibility window element to its CGWindowID.
+let axUIElementGetWindow:    FnAXGetWindow?        = loadSymbol("_AXUIElementGetWindow")
 
 // NOTE: CGSManagedDisplaySetCurrentSpace was tried for cross-display
 // switching and removed — it desyncs window-server state (see the
