@@ -15,6 +15,7 @@
  */
 
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import CoreFoundation
 import Foundation
@@ -522,6 +523,8 @@ private struct WindowGroup {
 
     /// Spaces of the group's non-onscreen windows, in front-to-back order.
     var offscreenSpaces: [CGSSpaceID] = []
+
+    var offscreenWindowIDs: [CGWindowID] = [] 
 }
 
 /// Maps the given process's windows to their spaces, split into two groups:
@@ -591,20 +594,75 @@ private func visibleWindowSpaces(for pid: pid_t) -> (normal: WindowGroup, anchor
 
         guard let spaceID = spaces.first?.uint64Value, spaceID != 0 else { continue }
 
-        if isNormal { normal.offscreenSpaces.append(spaceID)   }
-        else        { anchored.offscreenSpaces.append(spaceID) }
+        if isNormal {
+            normal.offscreenSpaces.append(spaceID)
+            normal.offscreenWindowIDs.append(windowID)
+        } else {
+            anchored.offscreenSpaces.append(spaceID)
+            anchored.offscreenWindowIDs.append(windowID)
+        }
     }
 
     return (normal, anchored)
+}
+
+// MARK: - Minimized Window Detection
+
+/// Returns the Accessibility windows of `pid`, or `nil` if the AX query
+/// failed.
+///
+/// `AXWindows` lists a subset of an app's windows, meaning hidden/helper
+/// windows and windows on other Spaces may be absent.
+///
+/// - Parameter pid: The process ID of the app to query.
+/// - Returns: The app's AX window elements, or `nil` if the query failed.
+private func copyAXWindows(pid: pid_t) -> [AXUIElement]? {
+    let app = AXUIElementCreateApplication(pid)
+    
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success
+    else { return nil }
+    
+    return value as? [AXUIElement]
+}
+
+/// Whether the AX window matching `windowID` is minimized.
+///
+/// `AXMinimized` is only available on `AXUIElement` windows, and
+/// `AXWindowNumber`  is not supported on macOS 27. The matching
+/// element is found by asking `_AXUIElementGetWindow` for each
+/// AX window's `CGWindowID` and comparing it with `windowID`.
+///
+/// - Parameters:
+///   - windowID: The `CGWindowID` of the window to inspect.
+///   - axWindows: The app's AX windows, as returned by `copyAXWindows(pid:)`.
+/// - Returns: `true` if the matching window is minimized, `false` if it is
+///   not, or `nil` if it could not be determined.
+private func isWindowMinimized(windowID: CGWindowID, in axWindows: [AXUIElement]) -> Bool? {
+    guard let getWindow = axUIElementGetWindow else { return nil }
+    
+    for window in axWindows {
+        var wid: CGWindowID = 0
+        guard getWindow(window, &wid) == .success, wid == windowID else { continue }
+        
+        var minimizedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedRef) == .success,
+              let minimized = minimizedRef as? NSNumber
+        else { return nil }
+
+        return minimized.boolValue
+    }
+    
+    return nil
 }
 
 // MARK: - Process Space Lookup
 
 /// Finds the space that should be switched to when activating the given process.
 ///
-/// Walks the process's visible windows (in front-to-back order) and determines
-/// whether any of them are already on a currently-visible display. If so, no
-/// switch is needed and this returns 0. Otherwise, it returns the space of the
+/// Walks the process's windows (in front-to-back order) and decides whether
+/// the app is already reachable on a currently visible display. If so, no
+/// switch is needed and this returns 0. Otherwise it returns the space of the
 /// frontmost off-screen window.
 ///
 /// A hidden or minimized window assigned to "All Desktops" also yields 0:
@@ -639,17 +697,38 @@ func findSpaceForPid(_ pid: pid_t) -> CGSSpaceID {
         // navigates for it, so neither do we (issue #10).
         if group.hasAllSpacesWindow { return 0 }
 
-        // A non-onscreen window whose space is currently visible is
-        // minimized or hidden: native activation doesn't navigate anywhere
-        // for those, so neither do we.
+        guard let front = group.offscreenSpaces.first else { return nil }
+        
+        // The frontmost offscreen window is on a visible Space
+        if currentSpaces.contains(front) { return 0 }
+        
+        // The frontmost offscreen window is not on a visible Space but some
+        // later window is on the current Space. Native activation navigates
+        // when that window is only hidden, so check whether it is actually
+        // minimised or not.
         //
         // Known limitation: a minimized window whose home space is NOT
         // visible is indistinguishable from a regular window on another
         // space (see visibleWindowSpaces), so it may still be chased.
-        for sid in group.offscreenSpaces where currentSpaces.contains(sid) {
-            return 0
+        var didLoadAX = false
+        var axWindows: [AXUIElement]? = []
+        
+        for (index, sid) in group.offscreenSpaces.enumerated() where currentSpaces.contains(sid) {
+            if !didLoadAX {
+                axWindows = copyAXWindows(pid: pid)
+                didLoadAX = true
+            }
+            
+            // AX failed
+            guard let axWindows else { return 0 }
+
+            let minimized = isWindowMinimized(windowID: group.offscreenWindowIDs[index], in: axWindows) ?? false
+            
+            // Window is genuinely minimised
+            if minimized { return 0 }
         }
-        return group.offscreenSpaces.first
+
+        return front
     }
 
     if let target = destination(for: normal) { return target }
